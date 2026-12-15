@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Werwolf online</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4efe6;--card:#fffaf0;--ink:#2a2118;--mut:#7a6a58;--acc:#8c2f39;--acc2:#3f5a7a;--line:#dcd0bc;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#14161c;--card:#1d212b;--ink:#ece6da;--mut:#9a9486;--acc:#d35a66;--acc2:#7aa2d4;--line:#2d3340;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Georgia,'Times New Roman',serif}
+main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:30px;margin:8px 0 4px}h2{font-size:21px;margin:4px 0 8px}p{margin:8px 0}
+.mut{color:var(--mut);font-size:15px}.err{color:var(--acc)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+.big{font-size:52px;text-align:center}
+button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:11px 14px;margin:4px 4px 4px 0}
+button.p{background:var(--acc);border-color:var(--acc);color:#fff;width:100%;margin:10px 0 0;padding:13px}
+button.sel{outline:3px solid var(--acc2)}
+input[type=text],input[type=number]{font:inherit;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin:4px 0 10px}
+label{display:block;margin:6px 0}.dead{text-decoration:line-through;color:var(--mut)}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);margin-left:6px}
+.code{font-size:34px;letter-spacing:6px;text-align:center;font-weight:bold}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+var R={wolf:['🐺','Werwolf','Wähle jede Nacht mit den anderen Werwölfen ein Opfer.'],seer:['🔮','Seherin','Prüfe jede Nacht, ob eine Person ein Werwolf ist.'],witch:['🧪','Hexe','Ein Heiltrank und ein Gifttrank, je einmal im Spiel.'],villager:['🧑‍🌾','Dorfbewohner','Finde die Werwölfe durch Beobachten und Abstimmen.']};
+var LK='',ws,S=null,ERR='',C={nw:2,seer:true,witch:true},W={heal:false,poison:null},NAME='';
+var app=document.getElementById('app');
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';'})}
+function saved(){try{return JSON.parse(localStorage.getItem('ww'))}catch(e){return null}}
+function connect(first){
+  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
+  ws.onopen=function(){var s=saved();if(s)send({t:'rejoin',code:s.code,id:s.id});if(first)first()};
+  ws.onmessage=function(e){var m=JSON.parse(e.data);
+    if(m.err){ERR=m.err;if(m.err==='Raum nicht gefunden.'){try{localStorage.removeItem('ww')}catch(x){}S=null}render();return}
+    ERR='';S=m;try{localStorage.setItem('ww',JSON.stringify({code:m.code,id:m.me.id}))}catch(x){}
+    var key=m.phase+m.night;if(key!==LK||m.done){W={heal:false,poison:null}}LK=key;render()};
+  ws.onclose=function(){setTimeout(function(){connect()},1500)};
+}
+function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));else ERR='Verbindung wird aufgebaut…',render()}
+function val(id){return document.getElementById(id).value}
+function create(){NAME=val('nm');send({t:'create',name:NAME})}
+function joinRoom(){NAME=val('nm');send({t:'join',name:NAME,code:val('cd')})}
+function leave(){try{localStorage.removeItem('ww')}catch(x){}S=null;ERR='';render()}
+function act(a,t,extra){var o={t:'act',a:a,target:t};if(extra)for(var k in extra)o[k]=extra[k];send(o)}
+function pick(list,fn,sel){return '<div>'+list.map(function(p){return '<button class="'+(sel===p.id?'sel':'')+'" onclick="'+fn+'(\''+p.id+'\')">'+esc(p.name)+'</button>'}).join('')+'</div>'}
+function alivePl(f){return S.players.filter(function(p){return p.alive&&(!f||f(p))})}
+function render(){var h='';
+ if(!S){h='<div class="big">🌕</div><h1>Werwolf online</h1><p class="mut">Jede Person spielt auf dem eigenen Handy.</p><div class="card"><label>Dein Name<input type="text" id="nm" maxlength="16" value="'+esc(NAME)+'"></label><button class="p" onclick="create()">Neuen Raum erstellen</button></div><div class="card"><label>Raum-Code<input type="text" id="cd" maxlength="4" style="text-transform:uppercase"></label><button class="p" onclick="joinRoom()">Raum beitreten</button></div>'}
+ else if(S.phase==='lobby'){var n=S.players.length;
+  h='<h1>Lobby</h1><div class="card"><p class="mut" style="text-align:center">Raum-Code zum Teilen</p><div class="code">'+S.code+'</div></div><div class="card"><h2>Mitspielende ('+n+')</h2>'+S.players.map(function(p){return '<p>'+esc(p.name)+(p.id===S.me.id?'<span class="tag">du</span>':'')+(p.online?'':'<span class="tag">offline</span>')+'</p>'}).join('')+'</div>'
+  +(S.me.host?'<div class="card"><h2>Einstellungen</h2><label>Anzahl Werwölfe<input type="number" min="1" max="5" value="'+C.nw+'" onchange="C.nw=+this.value"></label><label><input type="checkbox" '+(C.seer?'checked':'')+' onchange="C.seer=this.checked"> Seherin 🔮</label><label><input type="checkbox" '+(C.witch?'checked':'')+' onchange="C.witch=this.checked"> Hexe 🧪</label><button class="p" onclick="send({t:\'start\',nw:C.nw,seer:C.seer,witch:C.witch})">Spiel starten (ab 5)</button></div>':'<p class="mut">Warte, bis der Host das Spiel startet…</p>')}
+ else{var me=S.me,r=R[me.role];
+  h='<div class="card"><div style="display:flex;gap:14px;align-items:center"><div class="big" style="font-size:44px">'+r[0]+'</div><div><h2 style="margin:0">'+r[1]+(me.alive?'':' <span class="tag">tot</span>')+'</h2><div class="mut">'+r[2]+'</div></div></div></div>';
+  if(S.phase==='end'){h+='<div class="card"><div class="big">'+(S.winner==='wolf'?'🐺':'🏡')+'</div><h2 style="text-align:center">'+(S.winner==='wolf'?'Die Werwölfe haben gewonnen!':'Das Dorf hat gewonnen!')+'</h2>'+S.players.map(function(p){return '<p class="'+(p.alive?'':'dead')+'">'+R[p.role][0]+' '+esc(p.name)+'<span class="tag">'+R[p.role][1]+'</span></p>'}).join('')+(me.host?'<button class="p" onclick="send({t:\'again\'})">Zurück zur Lobby</button>':'<p class="mut">Der Host kann eine neue Runde starten.</p>')+'</div>'}
+  else{h+='<div class="card"><h2>'+(S.phase==='night'?'🌙 Nacht '+S.night:'☀️ Tag '+S.night)+'</h2>'+action()+'</div>';
+   h+='<div class="card"><h2>Dorf</h2>'+S.players.map(function(p){return '<p class="'+(p.alive?'':'dead')+'">'+esc(p.name)+(p.role&&(!p.alive||p.id===me.id||me.role==='wolf')?'<span class="tag">'+R[p.role][0]+' '+R[p.role][1]+'</span>':'')+(S.phase==='day'&&p.voted?'<span class="tag">✓ abgestimmt</span>':'')+'</p>'}).join('')+'</div>'}
+  if(S.log.length)h+='<div class="card"><h2>Verlauf</h2>'+S.log.map(function(l){return '<p class="mut">'+esc(l)+'</p>'}).join('')+'</div>'}
+ if(ERR)h+='<p class="err">'+esc(ERR)+'</p>';
+ if(S)h+='<button onclick="leave()">Raum verlassen</button>';
+ app.innerHTML=h}
+function action(){var me=S.me,role=me.role,h='';
+ if(!me.alive)return '<p>Du bist ausgeschieden und schaust zu.</p>';
+ if(S.phase==='day'){if(S.done)return '<p>Deine Stimme ist abgegeben. Warte auf die anderen…</p>';
+  return '<p class="mut">Wen soll das Dorf hinrichten?</p>'+pick(alivePl(function(p){return p.id!==me.id}),'vote',W.v)+'<button class="p" onclick="act(\'vote\',W.v||null)">'+(W.v?'Für diese Person stimmen':'Niemanden wählen')+'</button>'}
+ if(S.done)return '<p>Erledigt. Warte auf die anderen…</p>'+(role==='seer'&&S.seen?seen():'');
+ if(role==='wolf')return '<p class="mut">Wen fresst ihr?</p>'+pick(alivePl(function(p){return p.role!=='wolf'}),'wolfPick',W.v)+(W.v?'<button class="p" onclick="act(\'wolf\',W.v)">Bestätigen</button>':'')+votes();
+ if(role==='seer')return '<p class="mut">Wen prüfst du?</p>'+pick(alivePl(function(p){return p.id!==me.id}),'seerPick',W.v)+(W.v?'<button class="p" onclick="act(\'seer\',W.v)">Prüfen</button>':'')+(S.seen?'<p class="mut">Letzte Prüfung:</p>'+seen():'');
+ if(role==='witch'){if(!S.victim)return '<p>Warte auf die Werwölfe…</p>';
+  return '<p>Opfer der Werwölfe: <b>'+esc(S.victim)+'</b></p>'+(S.heal?'<button class="'+(W.heal?'sel':'')+'" onclick="W.heal=!W.heal;render()">Heiltrank einsetzen</button>':'<p class="mut">Heiltrank verbraucht.</p>')+(S.poison?'<p class="mut">Gifttrank an:</p>'+pick(alivePl(function(p){return p.id!==me.id}),'poisonPick',W.poison)+'<button onclick="W.poison=null;render()">Kein Gift</button>':'<p class="mut">Gifttrank verbraucht.</p>')+'<button class="p" onclick="act(\'witch\',W.poison,{heal:W.heal})">Bestätigen</button>'}
+ return '<p>Das Dorf schläft. Warte auf den Morgen…</p>'}
+function seen(){return '<p><b>'+esc(S.seen.name)+': '+(S.seen.wolf?'ein Werwolf! 🐺':'kein Werwolf.')+'</b></p>'}
+function votes(){var v=S.wolfVotes||{},h='';Object.keys(v).forEach(function(k){var a=S.players.find(function(p){return p.id===k}),b=S.players.find(function(p){return p.id===v[k]});if(a&&b)h+='<p class="mut">'+esc(a.name)+' → '+esc(b.name)+'</p>'});return h}
+function vote(id){W.v=(W.v===id?null:id);render()}function wolfPick(id){W.v=id;render()}function seerPick(id){W.v=id;render()}function poisonPick(id){W.poison=id;render()}
+render();connect();
+</script>
+</body>
+</html>
