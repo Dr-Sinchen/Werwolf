@@ -1,6 +1,6 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
-const rooms = {}, BOT_MS = +process.env.BOT_MS || 1500;
+const rooms = {}, BOT_MS = +process.env.BOT_MS || 1500, SP = +process.env.TIME_SCALE || 1, DUR = { cupid: 20, wolf: 30, seer: 20, witch: 25 };
 const rid = () => Math.random().toString(36).slice(2, 10);
 const mkCode = () => { let c; do { c = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join(''); } while (rooms[c]); return c; };
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -11,21 +11,21 @@ const RN = { wolf: 'Werwolf', seer: 'Seherin', witch: 'Hexe', villager: 'Dorfbew
 const BOTN = ['Anna', 'Ben', 'Clara', 'Dario', 'Elif', 'Finn', 'Gina', 'Hugo', 'Ines', 'Jonas', 'Kira', 'Leo'];
 
 const server = http.createServer((q, s) => {
-  fs.readFile(path.join(__dirname, 'index.html'), (e, d) => {
-    s.writeHead(e ? 500 : 200, { 'Content-Type': 'text/html; charset=utf-8' });
+  fs.readFile(path.join(__dirname, q.url.startsWith('/recht') ? 'recht.html' : 'index.html'), (e, d) => {
+    s.writeHead(e ? 500 : 200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
     s.end(e ? 'Fehler' : d);
   });
 });
 const wss = new WebSocketServer({ server });
 
 function view(r, p) {
-  const reveal = x => r.phase === 'end' || !x.alive || x.id === p.id || (p.role === 'wolf' && x.role === 'wolf');
+  const reveal = x => r.phase === 'end' || x.id === p.id || p.narr || (p.role === 'wolf' && x.role === 'wolf');
   const m = mate(r, p), hn = r.hq && r.hq[0] && find(r, r.hq[0]);
   const v = {
     code: r.code, phase: r.phase, night: r.night, winner: r.winner, log: r.log.slice(-8),
-    me: { id: p.id, name: p.name, role: p.role, alive: p.alive, host: r.host === p.id, lover: m ? m.name : null },
+    me: { id: p.id, name: p.name, role: p.role, alive: p.alive, host: r.host === p.id, lover: m ? m.name : null, narr: !!p.narr },
     hunter: r.phase === 'hunter' && hn ? hn.name : null, shoot: r.phase === 'hunter' && hn === p,
-    players: r.players.map(x => ({ id: x.id, name: x.name, alive: x.alive, bot: !!x.bot, online: !!x.ws, role: reveal(x) ? x.role : null, voted: r.phase === 'day' && x.id in r.votes }))
+    players: r.players.map(x => ({ id: x.id, name: x.name, alive: x.alive, bot: !!x.bot, narr: !!x.narr, online: !!x.ws, role: reveal(x) ? x.role : null, voted: r.phase === 'day' && x.id in r.votes }))
   };
   if (r.phase === 'night' && p.alive) {
     if (p.role === 'wolf') { v.done = p.id in r.acts.wolf; v.wolfVotes = r.acts.wolf; }
@@ -38,6 +38,21 @@ function view(r, p) {
   }
   if (r.phase === 'day' && p.alive) v.done = p.id in r.votes;
   if (p.role === 'seer') v.seen = r.seen;
+  const st = r.phase === 'night' ? r.steps[r.step] : null;
+  v.step = st; v.left = st ? Math.max(0, r.stepEnd - Date.now()) : 0; v.dur = st ? DUR[st] * 1000 * SP : 0;
+  v.turn = !!st && p.alive && st === p.role;
+  if (st === 'witch' && p.role === 'witch' && p.alive) { v.heal = r.heal; v.poison = r.poison; } else { delete v.victim; delete v.heal; delete v.poison; }
+  if (p.narr && r.phase !== 'lobby') {
+    const nm = id => find(r, id).name, A = r.acts || {};
+    v.nar = { potions: { heal: r.heal, poison: r.poison }, victim: r.victim ? nm(r.victim) : null,
+      wolfVotes: Object.fromEntries(Object.entries(A.wolf || {}).map(([k, t]) => [nm(k), nm(t)])),
+      seer: A.seer ? { name: nm(A.seer), wolf: !!(r.seen && r.seen.wolf) } : null,
+      witch: A.witch ? { heal: A.witch.heal, poison: A.witch.poison ? nm(A.witch.poison) : null } : null,
+      lovers: r.lovers ? r.lovers.map(nm) : null,
+      votes: Object.fromEntries(Object.entries(r.votes || {}).map(([k, t]) => [nm(k), t === 'none' ? '–' : nm(t)])) };
+  }
+  v.chan = chanOf(r, p);
+  v.chat = r.chat.filter(m => p.narr || m.ch === 'all' || (m.ch === 'wolf' && p.role === 'wolf') || (m.ch === 'dead' && !p.alive)).slice(-60);
   return v;
 }
 function push(r) {
@@ -45,7 +60,42 @@ function push(r) {
   for (const p of r.players) if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(view(r, p)));
   bots(r);
 }
-function beginNight(r) { r.phase = 'night'; r.night++; r.acts = { wolf: {} }; r.victim = null; r.seen = null; }
+function beginNight(r) {
+  r.phase = 'night'; r.night++; r.acts = { wolf: {} }; r.victim = null; r.seen = null; r.wsaid = 0;
+  const has = k => r.players.some(p => p.role === k);
+  r.steps = [...(r.night === 1 && has('cupid') ? ['cupid'] : []), 'wolf', ...(has('seer') ? ['seer'] : []), ...(has('witch') ? ['witch'] : [])];
+  r.step = -1; nextStep(r);
+}
+function nextStep(r) {
+  clearTimeout(r.tm); if (r.phase !== 'night') return;
+  if (r.steps[r.step] === 'wolf') { const v = Object.values(r.acts.wolf); if (v.length) { const top = tally(v); r.victim = top[Math.random() * top.length | 0]; } }
+  r.step++; if (r.step >= r.steps.length) return resolveNight(r);
+  const ms = DUR[r.steps[r.step]] * 1000 * SP; r.stepEnd = Date.now() + ms;
+  r.tm = setTimeout(() => { nextStep(r); push(r); }, ms);
+}
+const GEN = ['Hmm, schwer zu sagen …', 'Wer war letzte Nacht auffällig still?', 'Ich traue hier niemandem so richtig.', 'Lasst uns in Ruhe nachdenken.', 'Irgendwer lügt, das spüre ich.'];
+const DEF = ['Ich bin unschuldig, {n}! Schau lieber genauer hin.', 'Wie kommst du darauf, {n}? Ich bin ein ehrlicher Dorfbewohner!', 'Das ist ein Fehler, {n}. Warum ausgerechnet ich?'];
+function chanOf(r, p) {
+  if (p.narr) return 'all';
+  if (r.phase === 'lobby' || r.phase === 'end') return 'all';
+  if (!p.alive) return 'dead';
+  if (r.phase === 'night') return p.role === 'wolf' ? 'wolf' : null;
+  return 'all';
+}
+function say(r, p, ch, text) { r.chat.push({ ch, name: p.name, bot: !!p.bot, narr: !!p.narr, text }); if (r.chat.length > 120) r.chat.shift(); }
+function chatReact(r, p, ch, tx) {
+  const low = tx.toLowerCase(), acc = /werwolf|verdächtig|lüg|schuldig|abstimm|raus mit/.test(low);
+  if (acc) r.players.forEach(x => { if (x.alive && x !== p && low.includes(x.name.toLowerCase())) r.susp[x.id] = (r.susp[x.id] || 0) + 2; });
+  for (const b of r.players.filter(x => x.bot && x.alive && x !== p)) {
+    const men = low.includes(b.name.toLowerCase());
+    if (!(men || Math.random() < .25)) continue;
+    setTimeout(() => {
+      if (chanOf(r, b) !== ch) return;
+      say(r, b, ch, men ? (acc ? DEF[Math.random() * DEF.length | 0].replace('{n}', p.name) : `Ja, ${p.name}? Was meinst du?`) : GEN[Math.random() * GEN.length | 0]);
+      push(r);
+    }, (1200 + Math.random() * 2500) * Math.min(1, SP * 10 + .02));
+  }
+}
 function checkWin(r) {
   const a = live(r), w = live(r, 'wolf').length, o = a.length - w;
   if (r.lovers && a.length === 2 && a.every(x => r.lovers.includes(x.id))) r.winner = 'lovers';
@@ -61,32 +111,25 @@ function kill(r, p, out) {
 function after(r, next) {
   if (checkWin(r)) return;
   if (r.hq.length) { r.phase = 'hunter'; r.next = next; return; }
-  if (next === 'day') { r.phase = 'day'; r.votes = {}; } else beginNight(r);
+  if (next === 'day') { r.phase = 'day'; r.votes = {}; r.dayStart = Date.now(); r.bs = {}; } else beginNight(r);
 }
 function tally(ids) {
   const c = {}; ids.forEach(i => c[i] = (c[i] || 0) + 1);
   const m = Math.max(...Object.values(c));
   return Object.keys(c).filter(k => c[k] === m);
 }
-function checkNight(r) {
-  const A = r.acts;
-  if (!r.victim && live(r, 'wolf').every(p => p.id in A.wolf)) {
-    const top = tally(Object.values(A.wolf)); r.victim = top[Math.random() * top.length | 0];
-  }
-  if (!r.victim) return;
-  const ok = (role, done) => !live(r, role).length || done;
-  if (!ok('seer', A.seer != null) || !ok('witch', (!r.heal && !r.poison) || A.witch) || !(r.night !== 1 || ok('cupid', A.cupid))) return;
-  const w = A.witch || {}, out = [];
-  if (w.heal) r.heal = false; else kill(r, find(r, r.victim), out);
+function resolveNight(r) {
+  const w = r.acts.witch || {}, out = [];
+  if (r.victim) { if (w.heal) r.heal = false; else kill(r, find(r, r.victim), out); }
   if (w.poison) { kill(r, find(r, w.poison), out); r.poison = false; }
   r.log.push(`Nacht ${r.night}: ` + (out.length ? out.map(x => x.name).join(' und ') + (out.length > 1 ? ' sind gestorben.' : ' ist gestorben.') : 'Niemand ist gestorben.'));
   after(r, 'day');
 }
-function checkDay(r) {
-  if (!live(r).every(p => p.id in r.votes)) return;
+function checkDay(r, force) {
+  if (!force && !live(r).every(p => p.id in r.votes)) return;
   const ids = Object.values(r.votes).filter(v => v !== 'none'), out = [];
   if (ids.length) { const top = tally(ids); if (top.length === 1) kill(r, find(r, top[0]), out); }
-  if (out.length) r.log.push(`Tag ${r.night}: ${out[0].name} wurde hingerichtet (${RN[out[0].role]}).` + (out.length > 1 ? ` Auch ${out.slice(1).map(x => x.name).join(', ')} ${out.length > 2 ? 'sind' : 'ist'} gestorben.` : ''));
+  if (out.length) r.log.push(`Tag ${r.night}: ${out[0].name} wurde hingerichtet.` + (out.length > 1 ? ` Auch ${out.slice(1).map(x => x.name).join(', ')} ${out.length > 2 ? 'sind' : 'ist'} gestorben.` : ''));
   else r.log.push(`Tag ${r.night}: Das Dorf war sich uneinig. Niemand wurde hingerichtet.`);
   after(r, 'night');
 }
@@ -94,14 +137,15 @@ function act(r, p, m) {
   if (!p.alive && r.phase !== 'hunter') return false;
   const t = r.players.find(x => x.id === m.target && x.alive), A = r.acts;
   if (r.phase === 'night') {
-    if (m.a === 'cupid' && p.role === 'cupid' && r.night === 1 && !A.cupid) {
+    const st = r.steps[r.step];
+    if (m.a === 'cupid' && st === 'cupid' && p.role === 'cupid' && !A.cupid) {
       const ids = [...new Set(m.targets || [])].filter(i => live(r).some(x => x.id === i));
       if (ids.length !== 2) return false; r.lovers = ids; A.cupid = 1;
-    } else if (m.a === 'wolf' && p.role === 'wolf' && t && t.role !== 'wolf' && !(p.id in A.wolf)) A.wolf[p.id] = t.id;
-    else if (m.a === 'seer' && p.role === 'seer' && t && t !== p && A.seer == null) { A.seer = t.id; r.seen = { name: t.name, wolf: t.role === 'wolf' }; }
-    else if (m.a === 'witch' && p.role === 'witch' && r.victim && !A.witch) A.witch = { heal: !!(m.heal && r.heal), poison: (r.poison && t && t !== p) ? t.id : null };
+    } else if (m.a === 'wolf' && st === 'wolf' && p.role === 'wolf' && t && t.role !== 'wolf' && !(p.id in A.wolf)) A.wolf[p.id] = t.id;
+    else if (m.a === 'seer' && st === 'seer' && p.role === 'seer' && t && t !== p && A.seer == null) { A.seer = t.id; r.seen = { name: t.name, wolf: t.role === 'wolf' }; if (p.bot && t.role === 'wolf') (p.known = p.known || {})[t.id] = 1; }
+    else if (m.a === 'witch' && st === 'witch' && p.role === 'witch' && !A.witch) A.witch = { heal: !!(m.heal && r.heal && r.victim), poison: (r.poison && t && t !== p) ? t.id : null };
     else return false;
-    checkNight(r); return true;
+    return true;
   }
   if (r.phase === 'day' && m.a === 'vote' && !(p.id in r.votes)) { r.votes[p.id] = t && t !== p ? t.id : 'none'; checkDay(r); return true; }
   if (r.phase === 'hunter' && m.a === 'shoot' && r.hq[0] === p.id && t && t !== p) {
@@ -112,31 +156,45 @@ function act(r, p, m) {
   return false;
 }
 function bots(r) {
-  if (r.bt || !r.players.some(p => p.bot) || r.phase === 'lobby' || r.phase === 'end') return;
+  if (r.bt || !r.players.some(p => p.bot) || !['night', 'day', 'hunter'].includes(r.phase) || !r.players.some(p => p.ws)) return;
   r.bt = setTimeout(() => {
     r.bt = 0; let ch = false;
-    const pk = a => a.length ? a[Math.random() * a.length | 0].id : null;
     for (const b of r.players.filter(p => p.bot)) {
-      const o = live(r).filter(x => x !== b); let m = null;
-      if (r.phase === 'night') {
+      const o = live(r).filter(x => x !== b), nw = o.filter(x => x.role !== 'wolf'); let m = null;
+      const pk = list => {
+        if (!list.length) return null;
+        const w = list.map(x => 1 + 1.5 * (r.susp[x.id] || 0) + (b.known && b.known[x.id] ? 20 : 0));
+        let k = Math.random() * w.reduce((a, c) => a + c, 0), i = 0;
+        while (i < list.length - 1 && (k -= w[i]) > 0) i++;
+        return list[i].id;
+      };
+      if (r.phase === 'night' && b.alive) {
         if (b.role === 'cupid') m = { a: 'cupid', targets: shuffle(live(r)).slice(0, 2).map(x => x.id) };
-        else if (b.role === 'wolf') m = { a: 'wolf', target: pk(o.filter(x => x.role !== 'wolf')) };
+        else if (b.role === 'wolf') {
+          m = { a: 'wolf', target: pk(nw) };
+          const t = find(r, m.target);
+          if (t && r.steps[r.step] === 'wolf' && !r.wsaid && Math.random() < .4) { r.wsaid = 1; say(r, b, 'wolf', `Ich würde ${t.name} nehmen.`); ch = true; }
+        }
         else if (b.role === 'seer') m = { a: 'seer', target: pk(o) };
         else if (b.role === 'witch') m = { a: 'witch', heal: Math.random() < .5, target: Math.random() < .3 ? pk(o) : null };
-      } else if (r.phase === 'day') m = { a: 'vote', target: pk(b.role === 'wolf' ? o.filter(x => x.role !== 'wolf') : o) };
-      else if (r.phase === 'hunter') m = { a: 'shoot', target: pk(o) };
+      } else if (r.phase === 'day' && b.alive) {
+        const tg = pk(b.role === 'wolf' ? nw : o), tn = tg && find(r, tg);
+        if (tn && (r.bs[b.id] || 0) < 2 && Math.random() < .2) { r.bs[b.id] = (r.bs[b.id] || 0) + 1; r.susp[tg] = (r.susp[tg] || 0) + 1; say(r, b, 'all', `Ich finde ${tn.name} verdächtig.`); ch = true; }
+        if (Date.now() - r.dayStart > 12000 * SP && Math.random() < .5) m = { a: 'vote', target: tg };
+      } else if (r.phase === 'hunter') m = { a: 'shoot', target: pk(o) };
       if (m && act(r, b, m)) ch = true;
     }
-    if (ch) push(r);
-  }, BOT_MS);
+    if (ch) push(r); else bots(r);
+  }, BOT_MS * (.6 + Math.random() * .8));
 }
 function start(r, m) {
-  const n = r.players.length, nw = Math.max(1, m.nw | 0), sp = ['seer', 'witch', 'cupid', 'hunter'].filter(k => m[k]);
-  if (n < 5 || nw * 2 >= n || nw + sp.length >= n) return 'Mindestens 5 Spielende nötig und nicht zu viele Sonderrollen.';
+  const pl = r.players.filter(p => !p.narr), n = pl.length, nw = Math.max(1, m.nw | 0), sp = ['seer', 'witch', 'cupid', 'hunter'].filter(k => m[k]);
+  if (n < 5 || nw * 2 >= n || nw + sp.length >= n) return 'Mindestens 5 Spielende (ohne Erzähler) nötig und nicht zu viele Sonderrollen.';
   const roles = [...Array(nw).fill('wolf'), ...sp];
   while (roles.length < n) roles.push('villager');
-  shuffle(roles); r.players.forEach((p, i) => { p.role = roles[i]; p.alive = true; });
-  r.log = []; r.winner = null; r.lovers = null; r.hq = []; r.heal = r.poison = true; r.night = 0; beginNight(r);
+  shuffle(roles); pl.forEach((p, i) => { p.role = roles[i]; p.alive = true; });
+  r.players.forEach(p => { if (p.narr) { p.role = 'narrator'; p.alive = false; } });
+  clearTimeout(r.tm); r.chat = []; r.susp = {}; r.players.forEach(p => p.known = null); r.log = []; r.winner = null; r.lovers = null; r.hq = []; r.heal = r.poison = true; r.night = 0; beginNight(r);
 }
 
 wss.on('connection', ws => {
@@ -148,7 +206,7 @@ wss.on('connection', ws => {
     const name = String(m.name || '').trim().slice(0, 16);
     if (m.t === 'create') {
       if (!name) return err('Bitte einen Namen eingeben.');
-      const room = { code: mkCode(), players: [], phase: 'lobby', night: 0, votes: {}, acts: {}, log: [], hq: [], t: Date.now() };
+      const room = { code: mkCode(), players: [], phase: 'lobby', night: 0, votes: {}, acts: {}, log: [], hq: [], chat: [], susp: {}, steps: [], step: 0, t: Date.now() };
       rooms[room.code] = room; join(room, name); room.host = p.id; push(room);
     } else if (m.t === 'join') {
       const room = rooms[String(m.code || '').toUpperCase().trim()];
@@ -170,12 +228,23 @@ wss.on('connection', ws => {
         r.players.push({ id: rid(), name: n, ws: null, bot: true, role: null, alive: true });
       }
       else if (m.t === 'rmbot' && host && r.phase === 'lobby') { const i = r.players.map(x => x.bot).lastIndexOf(true); if (i >= 0) r.players.splice(i, 1); }
-      else if (m.t === 'again' && host && r.phase === 'end') { r.phase = 'lobby'; r.players.forEach(x => { x.role = null; x.alive = true; }); }
+      else if (m.t === 'again' && host && r.phase === 'end') { r.phase = 'lobby'; r.players.forEach(x => { x.role = null; x.alive = !x.narr; }); }
+      else if (m.t === 'narr' && host && r.phase === 'lobby') { const q = find(r, m.id); if (q && !q.bot) { const on = !q.narr; r.players.forEach(x => x.narr = false); q.narr = on; } }
+      else if (m.t === 'ncmd' && p.narr) {
+        if (m.c === 'skip' && r.phase === 'night') nextStep(r);
+        else if (m.c === 'plus' && r.phase === 'night') { clearTimeout(r.tm); r.stepEnd += 15000 * SP; r.tm = setTimeout(() => { nextStep(r); push(r); }, Math.max(0, r.stepEnd - Date.now())); }
+        else if (m.c === 'tally' && r.phase === 'day') checkDay(r, true);
+      }
+      else if (m.t === 'chat') {
+        const ch = chanOf(r, p), tx = String(m.text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+        if (!ch || !tx || Date.now() - (p.lc || 0) < 1000) return;
+        p.lc = Date.now(); say(r, p, ch, tx); if (!p.narr) chatReact(r, p, ch, tx);
+      }
       else if (m.t === 'act') act(r, p, m);
       push(r);
     }
   });
   ws.on('close', () => { if (p && p.ws === ws) { p.ws = null; if (r) push(r); } });
 });
-setInterval(() => { for (const c in rooms) if (Date.now() - rooms[c].t > 6 * 3600e3) delete rooms[c]; }, 600e3);
+setInterval(() => { for (const c in rooms) if (Date.now() - rooms[c].t > 6 * 3600e3) { clearTimeout(rooms[c].tm); clearTimeout(rooms[c].bt); delete rooms[c]; } }, 600e3);
 server.listen(process.env.PORT || 3000, () => console.log('Werwolf läuft auf Port ' + (process.env.PORT || 3000)));
