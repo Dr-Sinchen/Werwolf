@@ -161,7 +161,7 @@ function act(r, p, m) {
     if (m.a === 'witch') { const w = A.witch; if (w.heal && r.victim) fx(r, 'heal', [p.id], { to: r.victim }); if (w.poison) fx(r, 'poison', [p.id], { to: w.poison }); }
     stepCheck(r); return true;
   }
-  if (r.phase === 'day' && m.a === 'vote' && !(p.id in r.votes)) { r.votes[p.id] = t && t !== p ? t.id : 'none'; if (r.votes[p.id] !== 'none') fx(r, 'vote', [], { from: p.id, to: r.votes[p.id] }); checkDay(r); return true; }
+  if (r.phase === 'day' && m.a === 'vote' && !(p.id in r.votes)) { if (!t || t === p) return false; r.votes[p.id] = t.id; fx(r, 'vote', [], { from: p.id, to: t.id }); checkDay(r); return true; }
   if (r.phase === 'hunter' && m.a === 'shoot' && r.hq[0] === p.id && t && t !== p) {
     r.hq.shift(); const out = []; kill(r, t, out);
     r.log.push(`${p.name} (Jäger) erschießt ${out.map(x => x.name).join(' und ')}.`);

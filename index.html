@@ -112,7 +112,7 @@ function action(){var me=S.me,role=me.role;
  if(!me.alive)return '<p>Du bist ausgeschieden und schaust zu.</p>';
  if(S.phase==='night'&&!S.turn)return '<p>'+(STN[S.step]||'')+'</p><p class="mut">Das restliche Dorf schläft. Schließe die Augen.</p>';
  if(S.phase==='day'){if(S.done)return '<p>Stimme abgegeben. Das Dorf wartet…</p>';
-  return '<p class="mut">Wen soll das Dorf hinrichten?</p>'+chips(alivePl(function(p){return p.id!==me.id}),'pickV',W.v)+conf(W.v?'Für diese Person stimmen':'Niemanden wählen','vote')}
+  return '<p class="mut">Wen soll das Dorf hinrichten?</p>'+chips(alivePl(function(p){return p.id!==me.id}),'pickV',W.v)+(W.v?conf('Für diese Person stimmen','vote'):'<p class="mut">Wähle eine Person.</p>')}
  if(S.done)return '<p>Erledigt. '+(S.manual?'Warte auf den Erzähler…':'Gleich geht es weiter…')+'</p>'+(role==='seer'&&S.seen?seen():'');
  if(role==='cupid'){var h='<p class="mut">Wähle zwei Personen, die sich verlieben.</p>'+chips(alivePl(),'pickC',W.c);return h+(W.c.length===2?'<button class="p" onclick="act(\'cupid\',null,{targets:W.c})">Verlieben lassen</button>':'')}
  if(role==='wolf')return '<p class="mut">Wen fresst ihr?</p>'+chips(alivePl(function(p){return p.role!=='wolf'}),'pickV',W.v)+(W.v?conf('Bestätigen','wolf'):'')+votes();
