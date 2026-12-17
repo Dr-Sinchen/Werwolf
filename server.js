@@ -1,31 +1,32 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
-const rooms = {}, BOT_MS = +process.env.BOT_MS || 1500, SP = +process.env.TIME_SCALE || 1, DUR = { cupid: 20, wolf: 30, seer: 20, witch: 25 };
+const rooms = {}, BOT_MS = +process.env.BOT_MS || 1500, SP = +process.env.TIME_SCALE || 1, MINT = 10, MAXT = 45;
 const rid = () => Math.random().toString(36).slice(2, 10);
 const mkCode = () => { let c; do { c = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join(''); } while (rooms[c]); return c; };
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const live = (r, role) => r.players.filter(p => p.alive && (!role || p.role === role));
 const find = (r, id) => r.players.find(x => x.id === id);
 const mate = (r, p) => r.lovers && r.lovers.includes(p.id) ? find(r, r.lovers.find(i => i !== p.id)) : null;
-const RN = { wolf: 'Werwolf', seer: 'Seherin', witch: 'Hexe', villager: 'Dorfbewohner', cupid: 'Amor', hunter: 'Jäger' };
+const RN = { wolf: 'Werwolf', seer: 'Seherin', witch: 'Hexe', villager: 'Dorfbewohner', cupid: 'Amor', hunter: 'Jäger', mayor: 'Bürgermeister' };
 const BOTN = ['Anna', 'Ben', 'Clara', 'Dario', 'Elif', 'Finn', 'Gina', 'Hugo', 'Ines', 'Jonas', 'Kira', 'Leo'];
 
 const server = http.createServer((q, s) => {
-  fs.readFile(path.join(__dirname, q.url.startsWith('/recht') ? 'recht.html' : 'index.html'), (e, d) => {
-    s.writeHead(e ? 500 : 200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  const mc = /^\/cards\/([a-z]+)\.webp$/.exec(q.url);
+  fs.readFile(path.join(__dirname, mc ? 'cards/' + mc[1] + '.webp' : q.url.startsWith('/recht') ? 'recht.html' : 'index.html'), (e, d) => {
+    s.writeHead(e ? 404 : 200, { 'Content-Type': mc ? 'image/webp' : 'text/html; charset=utf-8', 'Cache-Control': mc ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
     s.end(e ? 'Fehler' : d);
   });
 });
 const wss = new WebSocketServer({ server });
 
 function view(r, p) {
-  const reveal = x => r.phase === 'end' || x.id === p.id || p.narr || (p.role === 'wolf' && x.role === 'wolf');
+  const reveal = x => r.phase === 'end' || x.id === p.id || p.narr || x.narr || (p.role === 'wolf' && x.role === 'wolf');
   const m = mate(r, p), hn = r.hq && r.hq[0] && find(r, r.hq[0]);
   const v = {
     code: r.code, phase: r.phase, night: r.night, winner: r.winner, log: r.log.slice(-8),
     me: { id: p.id, name: p.name, role: p.role, alive: p.alive, host: r.host === p.id, lover: m ? m.name : null, narr: !!p.narr },
     hunter: r.phase === 'hunter' && hn ? hn.name : null, shoot: r.phase === 'hunter' && hn === p,
-    players: r.players.map(x => ({ id: x.id, name: x.name, alive: x.alive, bot: !!x.bot, narr: !!x.narr, online: !!x.ws, role: reveal(x) ? x.role : null, voted: r.phase === 'day' && x.id in r.votes }))
+    players: r.players.map(x => ({ id: x.id, name: x.name, alive: x.alive, bot: !!x.bot, narr: !!x.narr, love: !!(r.lovers && r.lovers.includes(x.id) && (p.narr || r.lovers.includes(p.id))), online: !!x.ws, role: reveal(x) ? x.role : null, voted: r.phase === 'day' && x.id in r.votes }))
   };
   if (r.phase === 'night' && p.alive) {
     if (p.role === 'wolf') { v.done = p.id in r.acts.wolf; v.wolfVotes = r.acts.wolf; }
@@ -39,7 +40,7 @@ function view(r, p) {
   if (r.phase === 'day' && p.alive) v.done = p.id in r.votes;
   if (p.role === 'seer') v.seen = r.seen;
   const st = r.phase === 'night' ? r.steps[r.step] : null;
-  v.step = st; v.left = st ? Math.max(0, r.stepEnd - Date.now()) : 0; v.dur = st ? DUR[st] * 1000 * SP : 0;
+  v.step = st; v.manual = !!r.manual; v.left = st && !r.manual ? Math.max(0, r.stepEnd - Date.now()) : 0; v.dur = st && !r.manual ? MAXT * 1000 * SP : 0;
   v.turn = !!st && p.alive && st === p.role;
   if (st === 'witch' && p.role === 'witch' && p.alive) { v.heal = r.heal; v.poison = r.poison; } else { delete v.victim; delete v.heal; delete v.poison; }
   if (p.narr && r.phase !== 'lobby') {
@@ -70,8 +71,17 @@ function nextStep(r) {
   clearTimeout(r.tm); if (r.phase !== 'night') return;
   if (r.steps[r.step] === 'wolf') { const v = Object.values(r.acts.wolf); if (v.length) { const top = tally(v); r.victim = top[Math.random() * top.length | 0]; } }
   r.step++; if (r.step >= r.steps.length) return resolveNight(r);
-  const ms = DUR[r.steps[r.step]] * 1000 * SP; r.stepEnd = Date.now() + ms;
-  r.tm = setTimeout(() => { nextStep(r); push(r); }, ms);
+  const now = Date.now(); r.manual = r.players.some(p => p.narr);
+  r.minEnd = now + MINT * 1000 * SP; r.stepEnd = now + MAXT * 1000 * SP;
+  if (!r.manual) { r.tm = setTimeout(() => { nextStep(r); push(r); }, MAXT * 1000 * SP); stepCheck(r); }
+}
+function stepCheck(r) {
+  if (r.manual || r.phase !== 'night') return;
+  const st = r.steps[r.step], who = live(r, st);
+  const done = st === 'wolf' ? who.every(p => p.id in r.acts.wolf) : !who.length || (st === 'cupid' ? r.acts.cupid : st === 'seer' ? r.acts.seer != null : r.acts.witch);
+  if (!done) return;
+  r.stepEnd = Math.max(Date.now(), r.minEnd); clearTimeout(r.tm);
+  r.tm = setTimeout(() => { nextStep(r); push(r); }, Math.max(0, r.minEnd - Date.now()));
 }
 const GEN = ['Hmm, schwer zu sagen …', 'Wer war letzte Nacht auffällig still?', 'Ich traue hier niemandem so richtig.', 'Lasst uns in Ruhe nachdenken.', 'Irgendwer lügt, das spüre ich.'];
 const DEF = ['Ich bin unschuldig, {n}! Schau lieber genauer hin.', 'Wie kommst du darauf, {n}? Ich bin ein ehrlicher Dorfbewohner!', 'Das ist ein Fehler, {n}. Warum ausgerechnet ich?'];
@@ -127,7 +137,7 @@ function resolveNight(r) {
 }
 function checkDay(r, force) {
   if (!force && !live(r).every(p => p.id in r.votes)) return;
-  const ids = Object.values(r.votes).filter(v => v !== 'none'), out = [];
+  const ids = Object.entries(r.votes).filter(([k, v]) => v !== 'none').flatMap(([k, v]) => find(r, k).role === 'mayor' ? [v, v] : [v]), out = [];
   if (ids.length) { const top = tally(ids); if (top.length === 1) kill(r, find(r, top[0]), out); }
   if (out.length) r.log.push(`Tag ${r.night}: ${out[0].name} wurde hingerichtet.` + (out.length > 1 ? ` Auch ${out.slice(1).map(x => x.name).join(', ')} ${out.length > 2 ? 'sind' : 'ist'} gestorben.` : ''));
   else r.log.push(`Tag ${r.night}: Das Dorf war sich uneinig. Niemand wurde hingerichtet.`);
@@ -145,7 +155,7 @@ function act(r, p, m) {
     else if (m.a === 'seer' && st === 'seer' && p.role === 'seer' && t && t !== p && A.seer == null) { A.seer = t.id; r.seen = { name: t.name, wolf: t.role === 'wolf' }; if (p.bot && t.role === 'wolf') (p.known = p.known || {})[t.id] = 1; }
     else if (m.a === 'witch' && st === 'witch' && p.role === 'witch' && !A.witch) A.witch = { heal: !!(m.heal && r.heal && r.victim), poison: (r.poison && t && t !== p) ? t.id : null };
     else return false;
-    return true;
+    stepCheck(r); return true;
   }
   if (r.phase === 'day' && m.a === 'vote' && !(p.id in r.votes)) { r.votes[p.id] = t && t !== p ? t.id : 'none'; checkDay(r); return true; }
   if (r.phase === 'hunter' && m.a === 'shoot' && r.hq[0] === p.id && t && t !== p) {
@@ -188,7 +198,7 @@ function bots(r) {
   }, BOT_MS * (.6 + Math.random() * .8));
 }
 function start(r, m) {
-  const pl = r.players.filter(p => !p.narr), n = pl.length, nw = Math.max(1, m.nw | 0), sp = ['seer', 'witch', 'cupid', 'hunter'].filter(k => m[k]);
+  const pl = r.players.filter(p => !p.narr), n = pl.length, nw = Math.max(1, m.nw | 0), sp = ['seer', 'witch', 'cupid', 'hunter', 'mayor'].filter(k => m[k]);
   if (n < 5 || nw * 2 >= n || nw + sp.length >= n) return 'Mindestens 5 Spielende (ohne Erzähler) nötig und nicht zu viele Sonderrollen.';
   const roles = [...Array(nw).fill('wolf'), ...sp];
   while (roles.length < n) roles.push('villager');
@@ -232,7 +242,6 @@ wss.on('connection', ws => {
       else if (m.t === 'narr' && host && r.phase === 'lobby') { const q = find(r, m.id); if (q && !q.bot) { const on = !q.narr; r.players.forEach(x => x.narr = false); q.narr = on; } }
       else if (m.t === 'ncmd' && p.narr) {
         if (m.c === 'skip' && r.phase === 'night') nextStep(r);
-        else if (m.c === 'plus' && r.phase === 'night') { clearTimeout(r.tm); r.stepEnd += 15000 * SP; r.tm = setTimeout(() => { nextStep(r); push(r); }, Math.max(0, r.stepEnd - Date.now())); }
         else if (m.c === 'tally' && r.phase === 'day') checkDay(r, true);
       }
       else if (m.t === 'chat') {
